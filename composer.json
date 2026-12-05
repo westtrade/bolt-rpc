@@ -1,0 +1,29 @@
+{
+    "name": "bsti/bolt-rpc",
+    "description": "Бандл JSON-RPC 2.0 для Bolt: движок читает спецификацию в YAML или JSON, проверяет параметры и находит обработчики проекта.",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.2",
+        "symfony/yaml": "^6.4 || ^7.0"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^10.5 || ^11.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "BoltRpc\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "BoltRpc\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "scripts": {
+        "test": "phpunit"
+    }
+}

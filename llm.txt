@@ -1,0 +1,241 @@
+# bolt-rpc — JSON-RPC 2.0 по спецификации
+
+> Общий бандл Bolt. Движок JSON-RPC живёт здесь, методы — в проекте.
+> Контракт — спецификация YAML/JSON, из неё же рисуется песочница.
+
+## Что подключить
+
+```php
+// config.php
+'bundles' => [
+    [
+        '../bundles/bolt-rpc',            // путь от каталога конфига
+        [
+            'spec' => '/public/rpc.yaml',  // от корня приложения
+            'handler_dir' => 'app/rpc',
+            'handler_namespace' => 'Demo\\Rpc',
+        ],
+    ],
+],
+```
+
+```php
+// public/rpc.php
+require dirname(__DIR__) . '/vendor/autoload.php';
+
+if (!Bolt\Core\Runtime::has()) {
+    Bolt\Core\Application::bootFromEntry(dirname(__DIR__));
+}
+
+BoltRpc\Endpoint::run();
+```
+
+`bootFromEntry()`, а не `boot()`: `boot()` ищет `config.php`, а конфиг бывает
+только в `public/index.php` — тогда приложение поднимется без бандлов и
+ответ будет `rpc_config_missing`. `Runtime::has()` — на случай вызова изнутри
+уже поднятого приложения.
+
+`boot()` подключает классы бандла сам — composer-установка не обязательна.
+
+`symfony/yaml` — зависимость пакета (`require`), поэтому `composer require
+bsti/bolt-rpc` приносит его сам; при подключении каталогом `boot()` подхватывает
+`vendor/autoload.php` бандла. Спецификацию можно писать и в `.json` (тот же
+формат, без комментариев).
+
+## Спецификация
+
+```yaml
+version: '1'
+title: Демо API
+endpoint: /rpc.php
+methods:
+  demo.add:
+    title: Сложить
+    description: Пишущий метод
+    write: true                    # включает idempotency_key
+    examples:
+      - {title: Раз, count: 3}
+    params:                        # JSON Schema
+      type: object
+      required: [title]
+      additionalProperties: false
+      properties:
+        title: {type: string, title: Название, minLength: 2}
+        count: {type: integer, title: Сколько, minimum: 1}
+        idempotency_key: {type: string}
+    handler: Demo.php#add
+  demo.public:
+    public: true                   # доступ не проверяется, auth не зовётся,
+    handler: Demo.php#public       # обработчик получает "#guest#"
+```
+
+Поддержано в `params`: `type` (object/array/string/number/integer/boolean/null),
+`required`, `properties`, `additionalProperties: false`, `enum`, `minLength`,
+`maxLength`, `pattern`, `minimum`, `maximum`, `exclusiveMinimum`,
+`exclusiveMaximum`, `minItems`, `maxItems`, `items`. Тексты ошибок русские,
+`data.field` — виновное поле.
+
+Встроенные методы есть всегда: `system.ping`, `system.methods`. Свои методы с
+теми же именами главнее.
+
+## Обработчик
+
+```php
+// app/rpc/Demo.php
+namespace Demo\Rpc;
+
+final class Demo
+{
+    public static function add(array $params, string $userId): array
+    {
+        return ['title' => $params['title']];
+    }
+}
+```
+
+- `handler: Demo.php#add` → файл в `handler_dir`, класс = `handler_namespace` + путь.
+- `handler: '\Другой\Пакет\Класс::add'` → класс как есть; если его нет,
+  подключается `<handler_dir>/<КороткоеИмя>.php`.
+- Метод обязан быть **публичным статическим** и вернуть массив (это `result`).
+- Исключение → `-32603` / `unknown_error` / 500, `RpcError` → `-32000`.
+
+## Настройки (ключи `configSchema()`)
+
+| Ключ | По умолчанию | Что это |
+|---|---|---|
+| `spec` | `/public/rpc.yaml` | путь к спецификации |
+| `endpoint` | `/rpc.php` | адрес входа |
+| `handler_dir` | `app/rpc` | каталог обработчиков |
+| `handler_namespace` | `App\Rpc` | namespace формы `файл#метод` |
+| `auth` | `null` | `Класс::метод`: `(?string $token): ?string` |
+| `user` | `null` | `Класс::метод`: `(string $userId): array` |
+| `errors` | `null` | `Класс::метод`: `(\Throwable): ?array` |
+| `idempotency` | память | класс `IdempotencyStore` или `Класс::метод` |
+| `session` | `false` | `session.save_path` → `var/sessions` |
+| `layout` | `null` | макет Plates для песочницы |
+| `title` | `JSON-RPC` | заголовок песочницы |
+| `realm` | `bolt` | realm в `WWW-Authenticate` |
+
+**Только строки.** Метаданные бандла (`[путь, [...]]`) хранят скаляры, поэтому
+замыкание в конфиг не положить: пишите `'Demo\Rpc\Auth::check'`. Строка, которую
+нельзя вызвать, — ошибка `rpc_config_invalid` (не «проверка не задана»).
+То же с `idempotency`: неразрешённое значение — ошибка, а не тихий переход на
+память.
+
+Без `auth` запросы анонимны, в лог идёт `[rpc] auth не настроен: …`.
+
+## Доступ и токен
+
+Токен: `Authorization: Bearer <token>`, `X-Api-Token`,
+`REDIRECT_HTTP_AUTHORIZATION`. Доступ проверяется на каждом вызове: отказ —
+ответу своего вызова `-32000`/`unauthorized`. Батч с плохим токеном получает
+список отказов, а не один ранний 401; HTTP 401 с
+`WWW-Authenticate: Bearer realm="<realm>"` — только когда отказаны все ответы
+запроса. Функция авторизации в батче зовётся один раз.
+
+### Публичные методы
+
+Метод со спековым флагом `"public": true` не проверяет доступ: `auth` проекта
+не зовётся, обработчику передаётся `Server::GUEST` — строка `"#guest#"`.
+Токен запроса на публичный метод не влияет. `"#guest#"` можно возвращать и из
+`auth`, если так решено для всего API. Встроенные `system.ping` и
+`system.methods` всегда закрытые. Идентификатор гостя наружу не отдаётся: из
+ответа публичного метода поле `user` со значением `"#guest#"` убирается.
+Пара `public` + `write` не запрещается — открытый изменяющий метод бывает
+легитимен — но о такой паре движок предупреждает в `bolt check` и логе.
+
+```yaml
+methods:
+  catalog.list:
+    public: true
+    handler: Catalog.php#list
+```
+
+## Уведомления и батч
+
+Вызов без поля `id` — уведомление: исполняется, но ответа не получает; ошибка
+уведомления уходит в лог (`[rpc] уведомление "…" завершилось ошибкой: …`).
+Батч из одних уведомлений не отвечает ничего: HTTP 204, пустое тело. `"id":
+null` — вызов с ответом, не уведомление. `jsonrpc` обязан быть строкой `"2.0"`
+(пропущенное, число, «1.0» → `-32600`), `method` — непустая строка, `id` —
+строка, число или null.
+
+## Идемпотентность
+
+Метод с `write: true` и параметром `idempotency_key` помнит ответ: повтор с тем
+же ключом не зовёт обработчик и возвращает прежний результат с
+`"idempotent": true`. Тот же ключ с другим методом — `409`
+`rpc_idempotency_conflict`.
+
+Память запроса — это буквально память запроса: повтор в следующем HTTP-запросе
+создаст запись заново. Для настоящей защиты задайте `PdoIdempotencyStore`
+(таблицу создаёт сам, MySQL/MariaDB/SQLite/PostgreSQL, дубликат гасится):
+
+```php
+'idempotency' => 'Demo\\Rpc\\Store::make',
+```
+
+## Песочница
+
+`/rpc-console` — методы по группам, форма по схеме, примеры, готовый `curl`,
+живой вызов и кнопка «Скачать спецификацию» (`rpc-spec.json` — тот же контракт,
+что читает сервер: со встроенными `system.*`). Файл собирается в браузере из
+того же JSON, что нарисовал страницу, — второго запроса нет. Без Tailwind и
+Alpine: свои `<style inline>` и `<script inline>`.
+
+**Адрес не `/rpc`.** `public/rpc.php` перехватывает `/rpc` раньше роутера
+(`Kernel::endpointFile()` ищет PHP-файл в docroot) — песочница на `/rpc` была бы
+недоступна в обычной раскладке. Свой макет — `'layout' => 'components::layout/page'`.
+
+## OpenRPC: генерация клиентов
+
+`GET /rpc.json` (ключ `openrpc`) отдаёт документ **OpenRPC 1.2.6** — по нему
+готовые генераторы делают клиентов и типы:
+
+```bash
+npx @open-rpc/generator generate -d rpc.json -o client -t client -l typescript
+```
+
+Что документ даёт: `paramStructure: by-name` (сервер ждёт объект, а не список),
+`result`-схему у каждого метода, ошибки ссылками на `components.errors`,
+`handler` наружу не уезжает, `public: true` из спеки — как `x-public: true`
+(клиент знает, какой метод звать без токена).
+
+**`openrpc_names`**: `dotted` (по умолчанию, `app.info`) или `flat`
+(`app_info`). Точка недопустима в идентификаторе почти любого языка, и
+генератор, подставляющий имя в код, выдаёт невалидное (`public app.info = …`).
+Сервер принимает **оба** имени: `app_info` уходит в тот же обработчик; точное
+имя главнее алиаса; неизвестное — `-32601`. В `dotted` у методов с точкой есть
+`x-client-name`, в `flat` у исходного имени — `x-rpc-name`.
+
+Документ сам обходит две ловушки `@open-rpc/generator` 2.1.1: примеры без
+`result` не экспортируются (`ExamplePairing` требует оба поля), русские `title`
+схем не попадают в `title` (генератор берёт его как имя типа, а `deburr`
+вычищает кириллицу) — подпись переезжает в `description`, имя типа собирается
+из пути (`AppInfoResultCounts`). Латинский `title` автора остаётся.
+
+## Коды ошибок
+
+| Код | HTTP | Когда |
+|---|---|---|
+| `-32700` | 200 | тело не JSON |
+| `-32600` | 200 | не объект, пустой батч, нет `method`, `jsonrpc` ≠ `"2.0"`, `method` не строка, `id` не строка/число/null |
+| `-32601` | 200 | метода нет в спецификации |
+| `-32602` | 200 | параметры не прошли схему |
+| `-32000` | 200/401/409 | `RpcError` проекта |
+| `-32603` | 200 | прочее исключение |
+| — | 204 | батч из одних уведомлений |
+| — | 401 | доступа нет у всех вызовов запроса |
+| — | 405 / 413 | не POST / тело больше 1 МБ |
+
+Конверт: `{jsonrpc, id, error: {code, message, data: {error, status, field}}}`.
+
+## Проверки
+
+```bash
+composer install && vendor/bin/phpunit     # 84 тестов, 3 пропуска без pdo_sqlite
+vendor/bin/bolt check
+vendor/bin/bolt render /rpc-console --strict
+curl -s -X POST http://127.0.0.1:8099/rpc.php -H 'Content-Type: application/json' \
+     -d '{"jsonrpc":"2.0","id":1,"method":"system.ping"}'
+```
