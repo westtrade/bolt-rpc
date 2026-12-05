@@ -64,6 +64,16 @@ BoltRpc\Endpoint::run();
 
 Можно и через composer: `"repositories": [{"type": "path", "url": "../bundles/bolt-rpc"}]`,
 `composer require bsti/bolt-rpc`, затем `'composer://bsti/bolt-rpc'` в `bundles`.
+Если бандла нет на диске — берите прямо из репозитория:
+
+```json
+{
+    "repositories": [
+        { "type": "vcs", "url": "https://github.com/westtrade/bolt-rpc" }
+    ],
+    "require": { "bsti/bolt-rpc": "^1.0" }
+}
+```
 Так делают проекты, у которых `vendor/` уже собирается composer-ом: зависимости
 бандла (`symfony/yaml`) приезжают в проект сами.
 
